@@ -1,23 +1,81 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.EntityFrameworkCore;
+using mvcProyect.Data;
 
-namespace mvcProyect.Controllers
+var builder = WebApplication.CreateBuilder(args);
 
-{
-    public class accountController
+builder.Services.AddDbContext<ArtesaniasDBContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+// Configurar autenticación con cookies
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
     {
-        private readonly ApplicationDbContext _context;
+        options.LoginPath = "/Account/Login";
+        options.LogoutPath = "/Account/Logout";
+        options.AccessDeniedPath = "/Account/AccessDenied";
+        options.ExpireTimeSpan = TimeSpan.FromHours(2);
+        options.SlidingExpiration = true;
+    });
 
-        public accountController(ApplicationDbContext context)
+builder.Services.AddAuthorization(options =>
+{
+    // Política para menores de edad
+    options.AddPolicy("menoresEdad", policy =>
+        policy.RequireAssertion(context =>
         {
-            _context = context;
-        }
-        [HttpGet]
-        public IActionResult Login()
-        {
-            if (UserSecretsConfigurationExtensions.Identity ? IsAuthenticated == true)
+            var user = context.User;
+            if (user.Identity?.IsAuthenticated == true)
             {
-
+                var birthDateClaim = user.FindFirst("FechaNacimiento");
+                if (birthDateClaim != null && DateTime.TryParse(birthDateClaim.Value, out DateTime birthDate))
+                {
+                    var edad = DateTime.Today.Year - birthDate.Year;
+                    if (birthDate.Date > DateTime.Today.AddYears(-edad)) edad--;
+                    return edad < 18;
+                }
             }
-        }
-    }
+            return false;
+        }));
+
+    // Política solo para administradores
+    options.AddPolicy("SoloAdmin", policy => policy.RequireRole("Admin"));
+
+    // Política para admin o usuario
+    options.AddPolicy("AdminOUsuario", policy =>
+        policy.RequireRole("Admin", "Usuario"));
+});
+
+
+// Add services to the container.
+builder.Services.AddControllersWithViews();
+
+var app = builder.Build();
+
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    var context = services.GetRequiredService<ArtesaniasDBContext>();
+    SeedData.Initialize(context);
 }
+
+// Configure the HTTP request pipeline.
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler("/Home/Error");
+    app.UseHsts();
+}
+
+app.UseHttpsRedirection();
+app.UseStaticFiles();
+
+app.UseRouting();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllerRoute(
+    name: "default",
+    pattern: "{controller=Home}/{action=Index}/{id?}");
+
+app.Run();
